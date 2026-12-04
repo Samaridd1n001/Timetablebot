@@ -1,4 +1,7 @@
-"""Excel jadvaldan bitta guruhning darslarini schedule.json ga, barcha xonalar bandligini rooms.json ga chiqaradi.
+"""Excel jadvaldan:
+  schedule.json     — bitta guruhning darslari (eslatmalar va Bugun/Ertaga/Hafta tugmalari uchun)
+  rooms.json        — barcha guruhlar bo'yicha xonalar bandligi (Bo'sh xonalar tugmasi uchun)
+  all_lessons.json  — barcha guruh va ustozlarning darslari (Ustozlar va Hozirgi darslar tugmalari uchun)
 
 Ishlatish:
     python extract_schedule.py TimeTable.xlsx 25-407
@@ -90,6 +93,32 @@ def rooms_data(wb):
     }
 
 
+def all_lessons_data(wb):
+    """Barcha darslar (guruhlar bo'yicha takrorlanmagan): kun, vaqt, fan, ustoz, xona, guruhlar."""
+    found = {}
+    for ws in wb:
+        if not any(c.value in DAYS for c in ws[1]):
+            continue
+        cols = day_columns(ws)
+        for _name, top in blocks(ws):
+            for cc, (day, start, end) in cols.items():
+                subject = str(ws.cell(top, cc).value or "").strip()
+                if not subject:
+                    continue
+                teacher = str(ws.cell(top + 1, cc).value or "").strip()
+                room = str(ws.cell(top + 2, cc).value or "").strip()
+                groups = [g.strip() for g in str(ws.cell(top + 3, cc).value or "").split(",") if g.strip()]
+                key = (day, start, end, subject, teacher, room)
+                entry = found.setdefault(key, [])
+                for g in groups:
+                    if g not in entry:
+                        entry.append(g)
+    return [
+        {"day": d, "start": a, "end": b, "subject": sub, "teacher": t, "room": r, "groups": g}
+        for (d, a, b, sub, t, r), g in sorted(found.items())
+    ]
+
+
 def main(path, group):
     wb = openpyxl.load_workbook(path, data_only=True)
     lessons = []
@@ -115,6 +144,10 @@ def main(path, group):
         json.dump({"group": group, "lessons": uniq}, f, ensure_ascii=False, indent=2)
     with open("rooms.json", "w", encoding="utf-8") as f:
         json.dump(rooms_data(wb), f, ensure_ascii=False)
+    everything = all_lessons_data(wb)
+    with open("all_lessons.json", "w", encoding="utf-8") as f:
+        json.dump({"lessons": everything}, f, ensure_ascii=False)
+    print(f"Barcha darslar: {len(everything)} ta, ustozlar: {len({l['teacher'] for l in everything if l['teacher']})} ta")
     for l in uniq:
         print(f'{DAYS[l["day"]][:3]} {l["start"]}-{l["end"]}  {l["subject"]:<50} {l["teacher"]:<28} {l["room"]}')
     print(f"\nJami: {len(uniq)} ta dars")

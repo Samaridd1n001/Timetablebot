@@ -24,6 +24,8 @@ Botga kirib `/start` bosing — eslatmalar yoqiladi.
 |---|---|
 | /start | botni yoqish, eslatmalarga obuna |
 | /bugun, /ertaga, /hafta, /keyingi | darslarni ko'rish |
+| /ustozlar (👨‍🏫 Ustozlar) | ustoz tanlanadi — uning bugungi darslari (guruh, fan, amaliyot/ma'ruza, xona); hozir o'tayotgani 🔴 bilan ajratiladi |
+| /hozir (🔴 Hozirgi darslar) | shu daqiqada o'tilayotgan barcha darslar: xona, ustoz, fan, amaliyot/ma'ruza |
 | /xonalar (🚪 Bo'sh xonalar) | bugun guruh darsi tugagach kun oxirigacha bo'sh xonalar |
 | /toxtatish | eslatmalarni o'chirish |
 
@@ -35,7 +37,7 @@ Botga kirib `/start` bosing — eslatmalar yoqiladi.
 ```bash
 python extract_schedule.py YangiJadval.xlsx 25-407
 ```
-`schedule.json` (guruh darslari) va `rooms.json` (barcha guruhlar bo'yicha xonalar bandligi) yangilanadi. So'ng GitHub'ga push qilib, Render'da Manual Deploy bosing.
+`schedule.json` (guruh darslari), `rooms.json` (xonalar bandligi) va `all_lessons.json` (barcha ustoz va guruhlar darslari) yangilanadi. So'ng GitHub'ga push qilib, Render'da Manual Deploy bosing.
 
 ## 24/7 ishlatish (Render, bepul)
 1. Kodni GitHub'ga yuklang (`.env` yuklanmaydi).

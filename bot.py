@@ -3,10 +3,12 @@
 Imkoniyatlar:
   * har kuni 07:00 da shu kunning darslari (vaqt, xona, o'qituvchi) yuboriladi
   * har bir dars boshlanishidan 10 daqiqa oldin eslatma keladi
-  * tugmalar / buyruqlar: Bugun, Ertaga, Bu hafta, Keyingi dars
+  * tugmalar / buyruqlar: Bugun, Ertaga, Bu hafta, Keyingi dars, Bo'sh xonalar,
+    Ustozlar (tanlangan ustozning bugungi darslari), Hozirgi darslar (shu daqiqada o'tilayotgan barcha darslar)
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -22,12 +24,16 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from telegram import (
     BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
     Update,
 )
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -58,6 +64,7 @@ MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun",
 BTN_TODAY, BTN_TOMORROW = "📅 Bugun", "🌅 Ertaga"
 BTN_WEEK, BTN_NEXT = "🗓 Bu hafta", "⏭ Keyingi dars"
 BTN_ROOMS = "🚪 Bo'sh xonalar"
+BTN_TEACHERS, BTN_NOW = "👨‍🏫 Ustozlar", "🔴 Hozirgi darslar"
 
 SUBJECT_ICONS = [
     ("python", "🐍"), ("java", "☕"), ("big data", "📊"), ("database", "🗄"),
@@ -163,6 +170,119 @@ def next_lesson(now: datetime) -> tuple[date, Lesson] | None:
             if l.start_dt(d) > now:
                 return d, l
     return None
+
+
+# --------------------------------------------------------------------------- #
+#  Barcha guruh va ustozlar (all_lessons.json)
+# --------------------------------------------------------------------------- #
+def load_all_lessons(path: Path = BASE / "all_lessons.json") -> list[Lesson]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+    out = [
+        Lesson(
+            day=l["day"], start=time.fromisoformat(l["start"]), end=time.fromisoformat(l["end"]),
+            subject=l["subject"], teacher=l["teacher"], room=l["room"], groups=tuple(l.get("groups", [])),
+        )
+        for l in data["lessons"]
+    ]
+    out.sort(key=lambda l: (l.day, l.start, l.room))
+    return out
+
+
+ALL_LESSONS = load_all_lessons()
+
+
+def teacher_id(name: str) -> str:
+    """Tugma uchun qisqa va barqaror identifikator (ro'yxat o'zgarsa ham eski tugmalar adashmaydi)."""
+    return hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+
+
+TEACHERS: list[str] = sorted({l.teacher for l in ALL_LESSONS if l.teacher})
+TEACHER_BY_ID: dict[str, str] = {teacher_id(t): t for t in TEACHERS}
+
+
+def group_numbers(l: Lesson) -> str:
+    """Guruh raqamlari: '25-406 (UZ)', '25-407 (UZ)' -> '25-406, 25-407'."""
+    nums = [g.split(" ")[0] for g in l.groups if g.strip()]
+    return ", ".join(nums) if nums else "—"
+
+
+def split_message(parts: list[str], limit: int = 3800) -> list[str]:
+    """Uzun xabarni Telegram chegarasidan (4096) oshirmay, bloklar chegarasida bo'ladi."""
+    out, cur = [], ""
+    for p in parts:
+        if cur and len(cur) + len(p) + 1 > limit:
+            out.append(cur)
+            cur = p
+        else:
+            cur = f"{cur}\n{p}" if cur else p
+    if cur:
+        out.append(cur)
+    return out
+
+
+def teacher_message(name: str, now: datetime) -> str:
+    """Tanlangan ustozning bugungi barcha darslari; hozir o'tilayotgani ajratib ko'rsatiladi."""
+    d = now.date()
+    items = sorted((l for l in ALL_LESSONS if l.teacher == name and l.day == d.weekday()), key=lambda l: l.start)
+    head = f"<b>👨‍🏫 {e(name)}</b>\n📆 <i>{fmt_date(d)}</i> · ⏱ {now:%H:%M}"
+    if not items:
+        later = sorted((l for l in ALL_LESSONS if l.teacher == name), key=lambda l: (l.day, l.start))
+        nxt = next((l for l in later if l.day > d.weekday()), later[0] if later else None)
+        tail = f"\n\n<i>Keyingi dars: {DAY_NAMES[nxt.day]}, {nxt.start:%H:%M}</i>" if nxt else ""
+        return f"{head}\n\n🎉 <b>Bugun darsi yo'q.</b>{tail}"
+
+    current = next((l for l in items if l.start_dt(d) <= now < l.end_dt(d)), None)
+    upcoming = next((l for l in items if l.start_dt(d) > now), None)
+    if current:
+        now_line = (f"🔴 <b>HOZIR dars o'tmoqda:</b> {e(group_numbers(current))} guruh · "
+                    f"🚪 {e(current.room_uz)} · {current.end:%H:%M} gacha")
+    elif upcoming:
+        now_line = f"⏳ Hozir dars o'tmayapti. Keyingi dars <b>{upcoming.start:%H:%M}</b> da ({e(group_numbers(upcoming))})."
+    else:
+        now_line = "✅ Bugungi darslar tugagan."
+    out = [head, "", now_line, f"\n🎯 <b>Bugun {len(items)} ta dars:</b>"]
+    for i, l in enumerate(items, 1):
+        is_now = l is current
+        done = now >= l.end_dt(d)
+        mark = "  🔴 <b>HOZIR</b>" if is_now else ("  ✅" if done else "")
+        kind = f" · 🏷 {l.kind}" if l.kind else ""
+        lines = [
+            f"{l.icon} <b>{i}. {e(l.title)}</b>{mark}",
+            f"🕘 <b>{l.hours()}</b>{kind}",
+            f"👥 Guruh: <b>{e(group_numbers(l))}</b> · 🚪 <b>{e(l.room_uz)}</b>",
+        ]
+        out.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
+    return "\n".join(out)
+
+
+def now_messages(now: datetime) -> list[str]:
+    """Shu daqiqada o'tilayotgan barcha darslar: xona, ustoz, fan, amaliyot/ma'ruza."""
+    d = now.date()
+    running = sorted((l for l in ALL_LESSONS if l.day == d.weekday() and l.start_dt(d) <= now < l.end_dt(d)),
+                     key=lambda l: (int(re.match(r"\d+", l.room).group()) if re.match(r"\d+", l.room) else 9999, l.room))
+    head = f"<b>🔴 HOZIRGI DARSLAR</b>\n📆 <i>{fmt_date(d)}</i> · ⏱ <b>{now:%H:%M}</b>"
+    if not running:
+        today = sorted((l for l in ALL_LESSONS if l.day == d.weekday() and l.start_dt(d) > now), key=lambda l: l.start)
+        if today:
+            t = today[0].start
+            n = len({l for l in today if l.start == t})
+            tail = f"Keyingi para <b>{t:%H:%M}</b> da boshlanadi ({n} ta dars)."
+        else:
+            tail = "Bugungi darslar tugagan yoki bugun dars yo'q."
+        return [f"{head}\n\n😴 Hozir dars o'tilmayapti.\n{tail}"]
+    parts = [head, f"\n🎯 <b>{len(running)} ta dars o'tilmoqda</b>\n"]
+    for l in running:
+        kind = f" · 🏷 <b>{l.kind}</b>" if l.kind else ""
+        lines = [
+            f"🚪 <b>{e(l.room_uz)}</b> · {l.hours()}",
+            f"{l.icon} {e(l.title)}{kind}",
+            f"👨‍🏫 {e(l.teacher) if l.teacher else '—'}",
+        ]
+        parts.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
+    return split_message(parts)
 
 
 # --------------------------------------------------------------------------- #
@@ -377,7 +497,7 @@ WELCOME = (
     "🌅 har kuni <b>{morning:%H:%M}</b> da bugungi darslarni yuboraman\n"
     "⏰ har bir dars boshlanishidan <b>{remind} daqiqa</b> oldin eslataman\n\n"
     "Quyidagi tugmalar yoki buyruqlardan foydalaning:\n"
-    "/bugun · /ertaga · /hafta · /keyingi · /xonalar\n"
+    "/bugun · /ertaga · /hafta · /keyingi · /xonalar · /ustozlar · /hozir\n"
     "/toxtatish — eslatmalarni o'chirish\n\n"
     "✅ Eslatmalar <b>yoqildi</b>."
 )
@@ -439,7 +559,7 @@ def due_events(now: datetime, sent: set[str]) -> list[tuple[str, str, Lesson | N
 #  Telegram
 # --------------------------------------------------------------------------- #
 KEYBOARD = ReplyKeyboardMarkup(
-    [[BTN_TODAY, BTN_TOMORROW], [BTN_WEEK, BTN_NEXT], [BTN_ROOMS]],
+    [[BTN_TODAY, BTN_TOMORROW], [BTN_WEEK, BTN_NEXT], [BTN_ROOMS], [BTN_TEACHERS, BTN_NOW]],
     resize_keyboard=True,
     input_field_placeholder="Tugmani tanlang 👇",
 )
@@ -497,6 +617,81 @@ async def cmd_rooms(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, rooms_message(n.date(), n))
 
 
+def teachers_keyboard() -> InlineKeyboardMarkup:
+    buttons = [InlineKeyboardButton(t, callback_data=f"tc:{teacher_id(t)}") for t in TEACHERS]
+    return InlineKeyboardMarkup([buttons[i:i + 2] for i in range(0, len(buttons), 2)])
+
+
+async def cmd_teachers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not TEACHERS:
+        await reply(update, "⚠️ Ustozlar ma'lumoti topilmadi (all_lessons.json).")
+        return
+    await update.effective_message.reply_text(
+        f"👨‍🏫 <b>Ustozlar ({len(TEACHERS)} ta)</b>\nIsmini tanlang — bugungi darslari chiqadi:",
+        parse_mode=ParseMode.HTML, reply_markup=teachers_keyboard(),
+    )
+
+
+def teacher_view_keyboard(tid: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔄 Yangilash", callback_data=f"tc:{tid}"),
+        InlineKeyboardButton("⬅️ Ustozlar", callback_data="tl"),
+    ]])
+
+
+async def _edit(q, text: str, markup: InlineKeyboardMarkup) -> None:
+    try:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup, disable_web_page_preview=True)
+    except BadRequest as exc:  # bir xil matn qayta bosilsa "message is not modified"
+        if "not modified" not in str(exc).lower():
+            raise
+
+
+async def cb_teacher(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    tid = q.data.split(":", 1)[1]
+    name = TEACHER_BY_ID.get(tid)
+    if not name:
+        await q.answer("Ustoz topilmadi, ro'yxatni qayta oching", show_alert=True)
+        return
+    await q.answer()
+    await _edit(q, teacher_message(name, now_local()), teacher_view_keyboard(tid))
+
+
+async def cb_teachers_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    await _edit(q, f"👨‍🏫 <b>Ustozlar ({len(TEACHERS)} ta)</b>\nIsmini tanlang — bugungi darslari chiqadi:", teachers_keyboard())
+
+
+NOW_KEYBOARD = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Yangilash", callback_data="now")]])
+
+
+async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not ALL_LESSONS:
+        await reply(update, "⚠️ Darslar ma'lumoti topilmadi (all_lessons.json).")
+        return
+    parts = now_messages(now_local())
+    for i, text in enumerate(parts):
+        last = i == len(parts) - 1
+        await update.effective_message.reply_text(
+            text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+            reply_markup=NOW_KEYBOARD if last else None,
+        )
+
+
+async def cb_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer("Yangilandi")
+    parts = now_messages(now_local())
+    # tugma bosilgan xabarni yangilaymiz; juda uzun bo'lsa qolgan qismlari alohida yuboriladi
+    await _edit(q, parts[0], NOW_KEYBOARD if len(parts) == 1 else InlineKeyboardMarkup([]))
+    for i, text in enumerate(parts[1:], 1):
+        last = i == len(parts) - 1
+        await q.message.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                                   reply_markup=NOW_KEYBOARD if last else None)
+
+
 async def tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     state = context.application.bot_data["state"]
     now = now_local()
@@ -531,6 +726,8 @@ async def post_init(app: Application) -> None:
         BotCommand("hafta", "🗓 Bu haftaning darslari"),
         BotCommand("keyingi", "⏭ Keyingi dars"),
         BotCommand("xonalar", "🚪 Bo'sh xonalar"),
+        BotCommand("ustozlar", "👨‍🏫 Ustozlar"),
+        BotCommand("hozir", "🔴 Hozirgi darslar"),
         BotCommand("toxtatish", "🔕 Eslatmalarni o'chirish"),
         BotCommand("start", "🔔 Botni ishga tushirish / eslatmalarni yoqish"),
     ])
@@ -578,12 +775,19 @@ def main() -> None:
     app.add_handler(CommandHandler("hafta", cmd_week))
     app.add_handler(CommandHandler("keyingi", cmd_next))
     app.add_handler(CommandHandler("xonalar", cmd_rooms))
+    app.add_handler(CommandHandler("ustozlar", cmd_teachers))
+    app.add_handler(CommandHandler("hozir", cmd_now))
+    app.add_handler(CallbackQueryHandler(cb_teacher, pattern=r"^tc:[0-9a-f]{8}$"))
+    app.add_handler(CallbackQueryHandler(cb_teachers_list, pattern=r"^tl$"))
+    app.add_handler(CallbackQueryHandler(cb_now, pattern=r"^now$"))
     for label, fn in [(BTN_TODAY, cmd_today), (BTN_TOMORROW, cmd_tomorrow),
-                      (BTN_WEEK, cmd_week), (BTN_NEXT, cmd_next), (BTN_ROOMS, cmd_rooms)]:
+                      (BTN_WEEK, cmd_week), (BTN_NEXT, cmd_next), (BTN_ROOMS, cmd_rooms),
+                      (BTN_TEACHERS, cmd_teachers), (BTN_NOW, cmd_now)]:
         app.add_handler(MessageHandler(filters.Text([label]), fn))
 
     app.job_queue.run_repeating(tick, interval=TICK_SECONDS, first=5)
-    log.info("Bot ishga tushdi: guruh %s, %d ta dars", GROUP, len(LESSONS))
+    log.info("Bot ishga tushdi: guruh %s, %d ta dars, jami %d ta dars va %d ta ustoz",
+             GROUP, len(LESSONS), len(ALL_LESSONS), len(TEACHERS))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
