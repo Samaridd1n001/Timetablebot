@@ -94,6 +94,7 @@ class Lesson:
     teacher: str
     room: str
     groups: tuple[str, ...]
+    course: int | None = None  # all_lessons.json dan: 1, 2, 3, 4
 
     @property
     def title(self) -> str:
@@ -184,6 +185,7 @@ def load_all_lessons(path: Path = BASE / "all_lessons.json") -> list[Lesson]:
         Lesson(
             day=l["day"], start=time.fromisoformat(l["start"]), end=time.fromisoformat(l["end"]),
             subject=l["subject"], teacher=l["teacher"], room=l["room"], groups=tuple(l.get("groups", [])),
+            course=l.get("course"),
         )
         for l in data["lessons"]
     ]
@@ -192,6 +194,11 @@ def load_all_lessons(path: Path = BASE / "all_lessons.json") -> list[Lesson]:
 
 
 ALL_LESSONS = load_all_lessons()
+HIDE_IN_NOW_COURSES: set = set()  # "Hozirgi darslar" da ko'rsatilmaydigan kurslar (Ustozlar va Bo'sh xonalar buni hisobga olmaydi)
+HIDE_NOTE = (
+    "\n\n<i>ℹ️ " + ", ".join(f"{c}-kurs" for c in sorted(HIDE_IN_NOW_COURSES)) + " darslari bu ro'yxatda ko'rsatilmaydi.</i>"
+    if HIDE_IN_NOW_COURSES else ""
+)
 
 
 def teacher_id(name: str) -> str:
@@ -261,18 +268,19 @@ def teacher_message(name: str, now: datetime) -> str:
 def now_messages(now: datetime) -> list[str]:
     """Shu daqiqada o'tilayotgan barcha darslar: xona, ustoz, fan, amaliyot/ma'ruza."""
     d = now.date()
-    running = sorted((l for l in ALL_LESSONS if l.day == d.weekday() and l.start_dt(d) <= now < l.end_dt(d)),
+    shown = [l for l in ALL_LESSONS if l.course not in HIDE_IN_NOW_COURSES]
+    running = sorted((l for l in shown if l.day == d.weekday() and l.start_dt(d) <= now < l.end_dt(d)),
                      key=lambda l: (int(re.match(r"\d+", l.room).group()) if re.match(r"\d+", l.room) else 9999, l.room))
     head = f"<b>🔴 HOZIRGI DARSLAR</b>\n📆 <i>{fmt_date(d)}</i> · ⏱ <b>{now:%H:%M}</b>"
     if not running:
-        today = sorted((l for l in ALL_LESSONS if l.day == d.weekday() and l.start_dt(d) > now), key=lambda l: l.start)
+        today = sorted((l for l in shown if l.day == d.weekday() and l.start_dt(d) > now), key=lambda l: l.start)
         if today:
             t = today[0].start
             n = len({l for l in today if l.start == t})
             tail = f"Keyingi para <b>{t:%H:%M}</b> da boshlanadi ({n} ta dars)."
         else:
             tail = "Bugungi darslar tugagan yoki bugun dars yo'q."
-        return [f"{head}\n\n😴 Hozir dars o'tilmayapti.\n{tail}"]
+        return [f"{head}\n\n😴 Hozir dars o'tilmayapti.\n{tail}{HIDE_NOTE}"]
     parts = [head, f"\n🎯 <b>{len(running)} ta dars o'tilmoqda</b>\n"]
     for l in running:
         kind = f" · 🏷 <b>{l.kind}</b>" if l.kind else ""
@@ -282,6 +290,8 @@ def now_messages(now: datetime) -> list[str]:
             f"👨‍🏫 {e(l.teacher) if l.teacher else '—'}",
         ]
         parts.append("<blockquote>" + "\n".join(lines) + "</blockquote>")
+    if HIDE_NOTE:
+        parts.append("\n" + HIDE_NOTE.strip())
     return split_message(parts)
 
 

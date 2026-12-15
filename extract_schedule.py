@@ -1,7 +1,7 @@
 """Excel jadvaldan:
   schedule.json     — bitta guruhning darslari (eslatmalar va Bugun/Ertaga/Hafta tugmalari uchun)
   rooms.json        — barcha guruhlar bo'yicha xonalar bandligi (Bo'sh xonalar tugmasi uchun)
-  all_lessons.json  — barcha guruh va ustozlarning darslari (Ustozlar va Hozirgi darslar tugmalari uchun)
+  all_lessons.json  — barcha guruh va ustozlarning darslari, kurs raqami bilan (Ustozlar va Hozirgi darslar tugmalari uchun)
 
 Ishlatish:
     python extract_schedule.py TimeTable.xlsx 25-407
@@ -99,6 +99,8 @@ def all_lessons_data(wb):
     for ws in wb:
         if not any(c.value in DAYS for c in ws[1]):
             continue
+        m = re.match(r"^\s*(\d+)-kurs", ws.title)
+        course = int(m.group(1)) if m else None   # varaq nomidan: "2-kurs ..." -> 2
         cols = day_columns(ws)
         for _name, top in blocks(ws):
             for cc, (day, start, end) in cols.items():
@@ -109,13 +111,14 @@ def all_lessons_data(wb):
                 room = str(ws.cell(top + 2, cc).value or "").strip()
                 groups = [g.strip() for g in str(ws.cell(top + 3, cc).value or "").split(",") if g.strip()]
                 key = (day, start, end, subject, teacher, room)
-                entry = found.setdefault(key, [])
+                entry = found.setdefault(key, {"course": course, "groups": []})["groups"]
                 for g in groups:
                     if g not in entry:
                         entry.append(g)
     return [
-        {"day": d, "start": a, "end": b, "subject": sub, "teacher": t, "room": r, "groups": g}
-        for (d, a, b, sub, t, r), g in sorted(found.items())
+        {"day": d, "start": a, "end": b, "subject": sub, "teacher": t, "room": r,
+         "course": v["course"], "groups": v["groups"]}
+        for (d, a, b, sub, t, r), v in sorted(found.items())
     ]
 
 

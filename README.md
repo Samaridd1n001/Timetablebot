@@ -25,7 +25,7 @@ Botga kirib `/start` bosing — eslatmalar yoqiladi.
 | /start | botni yoqish, eslatmalarga obuna |
 | /bugun, /ertaga, /hafta, /keyingi | darslarni ko'rish |
 | /ustozlar (👨‍🏫 Ustozlar) | ustoz tanlanadi — uning bugungi darslari (guruh, fan, amaliyot/ma'ruza, xona); hozir o'tayotgani 🔴 bilan ajratiladi |
-| /hozir (🔴 Hozirgi darslar) | shu daqiqada o'tilayotgan barcha darslar: xona, ustoz, fan, amaliyot/ma'ruza |
+| /hozir (🔴 Hozirgi darslar) | shu daqiqada o'tilayotgan darslar (barcha kurslar): xona, ustoz, fan, amaliyot/ma'ruza |
 | /xonalar (🚪 Bo'sh xonalar) | bugun guruh darsi tugagach kun oxirigacha bo'sh xonalar |
 | /toxtatish | eslatmalarni o'chirish |
 
@@ -49,3 +49,5 @@ python extract_schedule.py YangiJadval.xlsx 25-407
 5. Shu bot tokeni bilan boshqa joyda (kompyuteringizda) `bot.py` ishlamayotgan bo'lsin, aks holda "409 Conflict" xatosi chiqadi.
 
 > Render bepul tarifida fayllar qayta ishga tushganda o'chadi, shuning uchun doimiy obunachilar `SUBSCRIBERS` da turadi.
+
+`🔴 Hozirgi darslar` da yashiriladigan kurslar `bot.py` dagi `HIDE_IN_NOW_COURSES` da turadi (hozir bo'sh — hamma kurs ko'rinadi; masalan `{1}` yozsangiz 1-kurs yashiriladi).
